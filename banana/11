@@ -1,0 +1,364 @@
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation
+from scipy.linalg import eigh
+from matplotlib.widgets import TextBox, Button
+
+# ========== 全局参数（初始值） ==========
+V_init = 20.0
+d_init = 1.0
+n_eigenvalues_init = 10  # 计算的本征态总数
+
+# 叠加态设置
+state_indices_init = [0, 1, 2, 3, 4]  # 用的本征态索引
+coefficients_init = [1.0, 0.8, 0.6, 0.4, 0.2]  # 相对系数（未归一化）
+
+
+# ========== 势能函数 ==========
+def potential(x, V, d):
+    """势能：x<0为2V，0≤x≤d为0，d<x≤1.5d为V，x>1.5d为0"""
+    pot = np.zeros_like(x)
+    pot[x < -0.5*d] = 2 * V
+    pot[(x >= -0.5*d) & (x <= d)] = 0.0
+    pot[(x > d) & (x <= 1.5 * d)] = V
+    pot[(x > 1.5 * d) &(x<= 2 *d ) ]= 0.0
+    pot[x>2*d] = V
+
+    return pot
+
+
+# ========== 求解本征态 ==========
+def solve_eigenstates(V, d, n_eigenvalues, x_min=-3, x_max=6, N_points=1500):
+    """求解本征值问题，返回坐标、能量、波函数"""
+    x = np.linspace(x_min * d, x_max * d, N_points)
+    dx = x[1] - x[0]
+
+    # 构建哈密顿量
+    main_diag = 2.0 / dx ** 2 + potential(x, V, d)
+    off_diag = -1.0 / dx ** 2 * np.ones(N_points - 1)
+    H = np.diag(main_diag) + np.diag(off_diag, k=1) + np.diag(off_diag, k=-1)
+
+    # 对角化
+    energies, wavefunctions = eigh(H)
+
+    # 取前n_eigenvalues个
+    energies = energies[:n_eigenvalues]
+    wavefunctions = wavefunctions[:, :n_eigenvalues]
+
+    # 归一化
+    for i in range(n_eigenvalues):
+        norm = np.sqrt(np.trapz(wavefunctions[:, i] ** 2, x))
+        if norm > 0:
+            wavefunctions[:, i] /= norm
+
+    return x, energies, wavefunctions
+
+
+# ========== 初始求解 ==========
+x, energies, wavefunctions = solve_eigenstates(V_init, d_init, n_eigenvalues_init)
+
+# 束缚态判定
+V_barrier = 2 * V_init
+bound_mask = energies < V_barrier
+n_bound = np.sum(bound_mask)
+
+# 初始叠加态设置
+state_indices = state_indices_init.copy()
+coefficients = coefficients_init.copy()
+
+# 归一化系数
+if len(coefficients) > 0:
+    norm = np.sqrt(sum(c ** 2 for c in coefficients))
+    coefficients = [c / norm for c in coefficients]
+
+
+# ========== 波函数计算 ==========
+def compute_psi(x_eval, t, state_indices, coefficients, energies, wavefunctions, x_grid):
+    """计算叠加态波函数"""
+    psi_total = np.zeros(len(x_eval), dtype=complex)
+    for idx, coeff in zip(state_indices, coefficients):
+        if idx < len(energies):
+            # 插值获取波函数
+            psi_n = np.interp(x_eval, x_grid, wavefunctions[:, idx])
+            psi_total += coeff * psi_n * np.exp(-1j * energies[idx] * t)
+    return psi_total
+
+
+# ========== 创建图形 ==========
+fig = plt.figure(figsize=(16, 12))
+fig.suptitle('Quantum Well Simulation - Interactive Control Panel', fontsize=14, fontweight='bold')
+
+# 主图区域
+ax1 = plt.axes([0.08, 0.35, 0.9, 0.28])  # 波函数图
+ax2 = plt.axes([0.08, 0.05, 0.9, 0.28])  # 概率密度图
+
+# 控制面板区域
+ax_V_text = plt.axes([0.08, 0.92, 0.12, 0.04])
+ax_d_text = plt.axes([0.25, 0.92, 0.12, 0.04])
+ax_n_eig_text = plt.axes([0.42, 0.92, 0.15, 0.04])
+ax_update_button = plt.axes([0.62, 0.92, 0.1, 0.04])
+
+ax_states_text = plt.axes([0.08, 0.86, 0.3, 0.04])
+ax_coeff_text = plt.axes([0.42, 0.86, 0.3, 0.04])
+ax_update_states_button = plt.axes([0.77, 0.86, 0.1, 0.04])
+
+# 信息显示区域
+ax_info = plt.axes([0.08, 0.78, 0.84, 0.06])
+ax_info.axis('off')
+
+# ========== 显示参数 ==========
+x_min_display = -3 * d_init
+x_max_display = 6 * d_init
+x_display = np.linspace(x_min_display, x_max_display, 500)
+V_display = potential(x_display, V_init, d_init)
+
+# 初始波函数
+t_start = 0.0
+psi_start = compute_psi(x_display, t_start, state_indices, coefficients, energies, wavefunctions, x)
+
+# 绘制波函数
+line_real, = ax1.plot(x_display, psi_start.real, 'b-', linewidth=2, label='Re(ψ)')
+line_imag, = ax1.plot(x_display, psi_start.imag, 'r--', linewidth=2, label='Im(ψ)')
+if np.max(np.abs(psi_start)) > 0:
+    scale = np.max(np.abs(psi_start)) / max(np.max(V_display), 1e-10) * 0.8
+    ax1.fill_between(x_display, 0, V_display * scale, alpha=0.2, color='gray', label='V(x)')
+
+ax1.set_xlim(x_min_display, x_max_display)
+ax1.set_ylabel('Wavefunction', fontsize=12)
+ax1.set_title('Wavefunction Evolution')
+ax1.legend(loc='upper right')
+ax1.grid(True, alpha=0.3)
+ax1.axvline(x=0, color='red', linestyle='--', alpha=0.5)
+ax1.axvline(x=d_init, color='red', linestyle='--', alpha=0.5)
+ax1.axvline(x=1.5 * d_init, color='orange', linestyle='--', alpha=0.5)
+
+# 绘制概率密度
+line_prob, = ax2.plot(x_display, np.abs(psi_start) ** 2, 'g-', linewidth=2, label='|ψ|²')
+ax2.set_xlim(x_min_display, x_max_display)
+ax2.set_xlabel('Position x', fontsize=12)
+ax2.set_ylabel('Probability Density', fontsize=12)
+ax2.set_title('Probability Density')
+ax2.legend(loc='upper right')
+ax2.grid(True, alpha=0.3)
+ax2.axvline(x=0, color='red', linestyle='--', alpha=0.5)
+ax2.axvline(x=d_init, color='red', linestyle='--', alpha=0.5)
+ax2.axvline(x=1.5 * d_init, color='orange', linestyle='--', alpha=0.5)
+
+# 时间文本
+time_text = fig.text(0.12, 0.72, '', fontsize=12,
+                     bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.8))
+
+
+# ========== 更新信息显示 ==========
+def update_info_display():
+    """更新能级信息显示"""
+    ax_info.clear()
+    ax_info.axis('off')
+
+    info_lines = []
+    info_lines.append(f"V={V_init:.1f}, d={d_init:.2f} | Total eigenvalues: {len(energies)}")
+    info_lines.append(f"Bound states (E<{V_barrier:.1f}): {n_bound} | ")
+
+    # 显示前10个本征值
+    energy_str = "Energies: "
+    for i in range(min(10, len(energies))):
+        marker = "*" if i in state_indices else ""
+        energy_str += f"E{i}{marker}={energies[i]:.3f} "
+    info_lines.append(energy_str)
+
+    # 显示当前叠加态信息
+    if len(state_indices) > 0:
+        expected_E = sum(c ** 2 * energies[idx] for idx, c in zip(state_indices, coefficients) if idx < len(energies))
+        info_lines.append(f"Current superposition: {len(state_indices)} states, ⟨E⟩={expected_E:.4f}")
+        info_lines.append(f"States: {state_indices}, Coefficients: {[f'{c:.3f}' for c in coefficients]}")
+
+    ax_info.text(0.02, 0.5, '\n'.join(info_lines), transform=ax_info.transAxes,
+                 fontsize=9, verticalalignment='center',
+                 bbox=dict(boxstyle='round', facecolor='lightblue', alpha=0.8))
+    fig.canvas.draw_idle()
+
+
+update_info_display()
+
+
+# ========== 计算周期 ==========
+def get_period(state_indices, coefficients, energies):
+    """计算特征周期"""
+    used_energies = [energies[idx] for idx in state_indices if idx < len(energies)]
+    if len(used_energies) >= 2:
+        min_diff = min(abs(used_energies[i] - used_energies[j])
+                       for i in range(len(used_energies))
+                       for j in range(i + 1, len(used_energies)))
+        return 2 * np.pi / min_diff
+    return 10.0
+
+
+T_period = get_period(state_indices, coefficients, energies)
+
+# ========== 动画 ==========
+t_frames = np.linspace(0, 3 * T_period, 200)
+
+
+def animate(t):
+    global T_period
+    psi_t = compute_psi(x_display, t, state_indices, coefficients, energies, wavefunctions, x)
+    prob_t = np.abs(psi_t) ** 2
+
+    line_real.set_ydata(psi_t.real)
+    line_imag.set_ydata(psi_t.imag)
+    line_prob.set_ydata(prob_t)
+    time_text.set_text(f't = {t:.3f}  (t/T = {t / T_period:.2f})')
+
+    # 动态调整y轴
+    max_psi = max(np.max(np.abs(psi_t.real)), np.max(np.abs(psi_t.imag)))
+    max_prob = np.max(prob_t)
+    if max_psi > ax1.get_ylim()[1] * 0.9:
+        ax1.set_ylim(-max_psi * 1.2, max_psi * 1.2)
+    if max_prob > ax2.get_ylim()[1] * 0.9:
+        ax2.set_ylim(0, max_prob * 1.2)
+
+    return line_real, line_imag, line_prob, time_text
+
+
+anim = FuncAnimation(fig, animate, frames=t_frames, interval=50, blit=False, repeat=True)
+
+
+# ========== 回调函数 ==========
+def update_potential(event=None):
+    """更新势阱参数"""
+    global V_init, d_init, x, energies, wavefunctions, n_bound, V_barrier
+    global x_display, V_display, x_min_display, x_max_display, T_period
+
+    try:
+        V_init = float(V_text_box.text)
+        d_init = float(d_text_box.text)
+        n_eig = int(n_eig_text_box.text)
+    except ValueError:
+        print("Invalid input for V, d, or n_eigenvalues")
+        return
+
+    # 重新求解
+    x, energies, wavefunctions = solve_eigenstates(V_init, d_init, n_eig)
+    V_barrier = 2 * V_init
+    bound_mask = energies < V_barrier
+    n_bound = np.sum(bound_mask)
+
+    # 更新显示范围
+    x_min_display = -3 * d_init
+    x_max_display = 6 * d_init
+    x_display = np.linspace(x_min_display, x_max_display, 500)
+    V_display = potential(x_display, V_init, d_init)
+
+    # 更新图
+    ax1.set_xlim(x_min_display, x_max_display)
+    ax2.set_xlim(x_min_display, x_max_display)
+
+    # 更新势能显示
+    for coll in ax1.collections[:]:
+        coll.remove()
+    if np.max(V_display) > 0:
+        scale = ax1.get_ylim()[1] / np.max(V_display) * 0.8
+        ax1.fill_between(x_display, 0, V_display * scale, alpha=0.2, color='gray')
+
+    # 更新竖线
+    for ax in [ax1, ax2]:
+        for line in ax.lines:
+            if hasattr(line, '_vertical_marker'):
+                line.remove()
+    for ax in [ax1, ax2]:
+        ax.axvline(x=0, color='red', linestyle='--', alpha=0.5)
+        ax.axvline(x=d_init, color='red', linestyle='--', alpha=0.5)
+        ax.axvline(x=1.5 * d_init, color='orange', linestyle='--', alpha=0.5)
+
+    # 更新周期
+    T_period = get_period(state_indices, coefficients, energies)
+    global t_frames
+    t_frames = np.linspace(0, 3 * T_period, 200)
+
+    update_info_display()
+    print(f"Updated: V={V_init}, d={d_init}, n_eig={n_eig}, bound states={n_bound}")
+
+
+def update_states(event=None):
+    """更新叠加态设置"""
+    global state_indices, coefficients, T_period
+
+    try:
+        # 解析态索引
+        states_str = states_text_box.text.strip()
+        state_indices = [int(s.strip()) for s in states_str.split(',')]
+
+        # 解析系数
+        coeff_str = coeff_text_box.text.strip()
+        coefficients = [float(c.strip()) for c in coeff_str.split(',')]
+
+        if len(state_indices) != len(coefficients):
+            print(
+                f"Error: Number of states ({len(state_indices)}) must match number of coefficients ({len(coefficients)})")
+            return
+
+        # 归一化
+        norm = np.sqrt(sum(c ** 2 for c in coefficients))
+        coefficients = [c / norm for c in coefficients]
+
+    except ValueError as e:
+        print(f"Invalid input: {e}")
+        return
+
+    # 更新周期
+    T_period = get_period(state_indices, coefficients, energies)
+    global t_frames
+    t_frames = np.linspace(0, 3 * T_period, 200)
+
+    update_info_display()
+
+    expected_E = sum(c ** 2 * energies[idx] for idx, c in zip(state_indices, coefficients) if idx < len(energies))
+    print(f"Updated states: indices={state_indices}, coefficients={[f'{c:.4f}' for c in coefficients]}")
+    print(f"Expected energy: {expected_E:.4f}")
+
+
+# ========== 创建控件 ==========
+V_text_box = TextBox(ax_V_text, 'V:', initial=str(V_init))
+d_text_box = TextBox(ax_d_text, 'd:', initial=str(d_init))
+n_eig_text_box = TextBox(ax_n_eig_text, 'N_eig:', initial=str(n_eigenvalues_init))
+update_button = Button(ax_update_button, 'Update')
+update_button.on_clicked(update_potential)
+
+states_text_box = TextBox(ax_states_text, 'States:', initial=', '.join(map(str, state_indices_init)))
+coeff_text_box = TextBox(ax_coeff_text, 'Coeff:', initial=', '.join(map(str, coefficients_init)))
+update_states_button = Button(ax_update_states_button, 'Update')
+update_states_button.on_clicked(update_states)
+
+# V和d的文本框也支持回车更新
+V_text_box.on_submit(update_potential)
+d_text_box.on_submit(update_potential)
+n_eig_text_box.on_submit(update_potential)
+states_text_box.on_submit(update_states)
+coeff_text_box.on_submit(update_states)
+
+# ========== 初始显示 ==========
+print("=" * 60)
+print("Interactive Quantum Well Simulation")
+print("=" * 60)
+print(f"Initial parameters: V={V_init}, d={d_init}")
+print(f"Number of computed eigenstates: {n_eigenvalues_init}")
+print(f"Bound states (E < {V_barrier}): {n_bound}")
+print("\nAll computed energies:")
+for i in range(len(energies)):
+    marker = " [BOUND]" if energies[i] < V_barrier else " [SCATTERING]"
+    used = " *USED*" if i in state_indices else ""
+    print(f"  State {i}: E = {energies[i]:.6f}{marker}{used}")
+print(f"\nCurrent superposition:")
+print(f"  States: {state_indices}")
+print(f"  Coefficients: {[f'{c:.4f}' for c in coefficients]}")
+expected_E = sum(c ** 2 * energies[idx] for idx, c in zip(state_indices, coefficients) if idx < len(energies))
+print(f"  Expected energy: {expected_E:.4f}")
+print(f"  Characteristic period: {T_period:.4f}")
+print("\nControls:")
+print("  1. Enter V, d, N_eig and click 'Update' to change potential")
+print("  2. Enter state indices (comma-separated) and coefficients")
+print("     then click 'Update' to change superposition")
+print("  3. Scattering states (E >= {:.1f}) can also be used".format(V_barrier))
+print("=" * 60)
+
+plt.show()
